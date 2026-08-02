@@ -1,0 +1,164 @@
+--- 
+title: "Weather data for Linköping"
+subtitle: "Data provided by: SMHI"
+author: "Author: André Lindblad" 
+format: 
+    pdf: 
+        toc: false 
+        number-sections: false 
+execute: 
+    echo: false
+    warning: false
+---
+
+# Purpose 
+
+This miniproject is meant as a practice for gathering data via an open API in Python, mostly for myself and for any interested reader who wants to learn more about beginner level API handling in Python. Changes may be made to the licensed data, such as with aggregate functions (avarages and correlations). 
+
+## Getting the data
+
+Down below are 2 URL's, each containing information about which data we want to gather (parameter 2 for example stands for mean air temperature), as well as information about exact location, SMHI:s station in Linköping-Malmslätt, and lastly information regarding the timeline, where I chose "latest-months" (the last 4 months from the current date).
+
+```{python}
+#| echo: true
+# Source: SMHI 
+# Relevant and useful resources by SMHI:
+# https://opendata.smhi.se/metobs/introduction
+# https://www.smhi.se/data/hitta-data-for-en-plats/ladda-ner-vaderobservationer/airtemperatureMean24h 
+import requests
+import pandas as pd
+import seaborn as sns
+import matplotlib.pyplot as plt
+from IPython.display import display, Markdown
+
+# Parameter 2 (mean air temperature / day in celcius) - Station 85240 (Linköping-Malmslätt) - Period latest-months (last 4 months)
+url_temp = "https://opendata-download-metobs.smhi.se/api/version/1.0/parameter/2/station/85240/period/latest-months/data.json"
+# Parameter 5 (mean rainfall / day in millimeters) / Station 85240 / Period latest-months 
+url_rain = "https://opendata-download-metobs.smhi.se/api/version/1.0/parameter/5/station/85240/period/latest-months/data.json"
+
+# Rechieve the data with requests.get()
+response_temp = requests.get(url_temp)
+data_temp = response_temp.json()    
+response_rain = requests.get(url_rain)
+data_rain = response_rain.json()      
+
+# Get the actual values in a more readable format
+sample_list_temp = data_temp['value']
+sample_list_rain = data_rain['value']
+
+# Make into a Pandas DataFrame
+df_temp = pd.DataFrame(sample_list_temp)
+df_rain = pd.DataFrame(sample_list_rain)
+
+# Important renaming (for merging in next step)
+df_temp.columns = ["from", "to", "date", "temp", "quality"]
+df_rain.columns = ["from", "to", "date", "rain", "quality"]
+
+df = pd.merge(left = df_temp[["date", "temp"]], 
+              right = df_rain[["date", "rain"]], 
+              on = "date")
+
+# Temperature, rain and date falsely registered as string, fix:
+df["temp"] = df["temp"].astype(float)
+df["rain"] = df["rain"].astype(float)
+df["date"] = pd.to_datetime(df["date"])
+
+# Save as a csv file 
+df.to_csv("smhi.csv", index=False)
+
+info_df = pd.DataFrame({"Null": df.isnull().sum(), "DataType": df.dtypes})
+display(Markdown(info_df.to_markdown()))
+```
+
+Output is indicating everything went right! Also at the end of the code chunk, the dataframe got saved to a csv file for potential later reuse. For this particular data we don't have any **NaN** or **Null** values, although note that If someone runs the above API code after 2026-08-02, the data could (and probably will) look completely different.
+
+## Plotting the data
+
+Down below I've used the seaborn module for plotting a basic time series for both variables: 
+
+```{python}
+sns.set_theme(style="whitegrid")
+df = pd.read_csv("smhi.csv", parse_dates=["date"])
+
+# Make the x-axis more readable with the dates 
+axis_dates = [df["date"].quantile(0), df["date"].quantile(0.25), 
+              df["date"].quantile(0.5), df["date"].quantile(0.75), df["date"].quantile(1)]
+
+# Create two side-by-side time series
+fig, axes = plt.subplots(1, 2, figsize=(15, 7), sharex=True)
+# Time series plot for temperature:
+sns.lineplot(data=df, x="date", y="temp", ax=axes[0], color="#d95f02", linewidth=1.5)
+axes[0].set_title("Avarage temperature per day", fontsize=12, fontweight="bold")
+axes[0].set_xlabel("")
+axes[0].set_xticks(axis_dates)
+axes[0].set_ylabel("Temperature (°C)", fontsize=10)
+# Time series plot for rainfall: 
+sns.lineplot(data=df, x="date", y="rain", ax=axes[1], color="#1b9e77", linewidth=1.2)
+axes[1].set_title("Avarage rainfall per day", fontsize=12, fontweight="bold")
+axes[1].set_xlabel("")
+axes[1].set_xticks(axis_dates)
+axes[1].set_ylabel("Rainfall (mm)", fontsize=10)
+# Main title
+fig.suptitle("Time series weather data", fontsize=15, fontweight="bold", y=0.96)
+# Citation
+plt.figtext(x = 0.96, y = -0.08, s = "Source: SMHI",
+            ha="right", va="bottom", fontsize=15,
+            color="black", fontstyle="italic")
+plt.tight_layout()
+plt.show()
+```
+
+and also a scatterplot between the avarage daily temperature and the avarage daily rainfall: 
+
+```{python}
+sns.scatterplot(data = df, x = "temp", y = "rain", alpha=0.75)
+plt.xlabel(xlabel = "Temperature (C)", fontdict={"size": 12})
+plt.ylabel(ylabel = "Rainfall (mm)", fontdict={"size": 12})
+plt.title("Scatterplot for temperature and rainfall")
+plt.figtext(x = 0.96, y = -0.08, s = "Source: SMHI", 
+            ha = "right", va = "bottom", fontsize=11,
+            color="black", fontstyle="italic")
+plt.show()
+correlation = df["temp"].corr(df["rain"])
+display(Markdown(f"**Pearson Correlation:**\n {correlation:.3f}"))
+```
+
+Note that each datapoint is a measured avarage of temperatures or amount of rainfall for that day. Avarage temperatures trending upward between mars and july is obviously unsurprising. The pearson correlation between avarage rainfall and avarage temperature looks to be quite low, at around $\textbf{r} = -0.02$. 
+
+## Simple moving avarages 
+
+The simple moving avarage temperature for the first 3 days is calculated using: 
+$$\textbf{SMA} = \frac{\textbf{temp}_1 + \textbf{temp}_2 + \textbf{temp}_3}{3}$$ 
+where $\textbf{temp}_1$ is the chronologically first recorded temperature. The next SMA then uses $\textbf{temp}_2$, $\textbf{temp}_3$ and $\textbf{temp}_4$.
+
+Down below I've chosen the window parameter 7, so that each moving avarage is an unweighted avarage of the last 7 days, and the time spans over the last 30 days: 
+
+\newpage
+
+```{python}
+last_30_days = df[["date", "temp"]].iloc[-30:]
+moving_avarages = last_30_days["temp"].rolling(window = 7).mean().round(decimals = 1).tolist()
+moving_avarages
+last_30_days["moving_avarages"] = moving_avarages
+display(Markdown(last_30_days.to_markdown(index=False)))
+
+axis_dates = [last_30_days["date"].quantile(0), last_30_days["date"].quantile(0.25), 
+              last_30_days["date"].quantile(0.5), last_30_days["date"].quantile(0.75), last_30_days["date"].quantile(1)]
+
+sns.lineplot(data=last_30_days, x="date", y="temp", 
+             color="#027F38", linewidth=1.5, label = "Temperature")
+sns.lineplot(data=last_30_days, x="date", y="moving_avarages", 
+             color="#DD9002", linewidth=1.5, label = "Moving avarage")
+plt.xticks(axis_dates)
+plt.ylabel(ylabel = "Temperature (C)", fontdict={"size": 12})
+plt.xlabel(xlabel = " ")
+plt.title("Temperature last 30 days Vs. 7 Day moving avarage")
+plt.figtext(x = 0.96, y = -0.08, s = "Source: SMHI", 
+            ha = "right", va = "bottom", fontsize=11,
+            color="black", fontstyle="italic")
+plt.legend() 
+plt.show()
+
+```
+
+The moving avarages are fluctuating a bit, although by nature of being weekly avarages, not as much as the day-by-day temperatures. Each moving avarage is also "similar" to the previous and next moving avarage, they contain almost the same data.  
